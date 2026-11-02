@@ -4,6 +4,8 @@
 #include <sstream>
 #include <string>
 #include <algorithm>
+#include <limits>
+#include <unordered_map>
 
 #include "graph.h"
 #define LOOP_TIME 0
@@ -57,7 +59,7 @@ public:
             adj[edge.from].push_back(edge);
             adj[edge.to].push_back({edge.to, edge.from,edge.weight,edge.time});
         }
-        for (int i = 0; i < max_vertex_id+1; i++) { //добавляем петли сами с 0-ым весом
+        for (int i = 0; i < max_vertex_id+1; i++) { //РґРѕР±Р°РІР»СЏРµРј РїРµС‚Р»Рё СЃР°РјРё СЃ 0-С‹Рј РІРµСЃРѕРј
             adj[i].push_back({i,i,loops[i],min_time});
         }
         return true;
@@ -65,13 +67,13 @@ public:
     long long getMinTime() const { return min_time; }
     long long getMaxTime() const { return max_time; }
     int getMaxVertexId() const { return max_vertex_id; }
-    graph<std::vector<std::pair<int, double>>> getSnapshot(long long t_start, long long t_end) const {
+    Graph getSnapshot(long long t_start, long long t_end) const {
         int N = max_vertex_id + 1;
-        std::vector<std::vector<std::pair<int, double>>> snap_adj(N);
+        std::vector<AdjList> snap_adj(N);
         double M_count = 0;
-        std::vector<std::unordered_map<int, double>> snap_edges(N); //повторные взаимодействия пары вершин дают одно ребро
+        std::vector<std::unordered_map<int, double>> snap_edges(N); //РїРѕРІС‚РѕСЂРЅС‹Рµ РІР·Р°РёРјРѕРґРµР№СЃС‚РІРёСЏ РїР°СЂС‹ РІРµСЂС€РёРЅ РґР°СЋС‚ РѕРґРЅРѕ СЂРµР±СЂРѕ
         for (int u = 0; u < N; ++u) {
-            //std::unordered_map<int, double> aggregated_edges; // используем map для суммирования весов, если в этом окне вершина u обратилась к v несколько раз.
+            //std::unordered_map<int, double> aggregated_edges; // РёСЃРїРѕР»СЊР·СѓРµРј map РґР»СЏ СЃСѓРјРјРёСЂРѕРІР°РЅРёСЏ РІРµСЃРѕРІ, РµСЃР»Рё РІ СЌС‚РѕРј РѕРєРЅРµ РІРµСЂС€РёРЅР° u РѕР±СЂР°С‚РёР»Р°СЃСЊ Рє v РЅРµСЃРєРѕР»СЊРєРѕ СЂР°Р·.
             //for (const auto& edge : adj[u]) {
             //    if (edge.time >= t_start && edge.time <= t_end) {
             //        if (edge.from == edge.to) {
@@ -91,7 +93,7 @@ public:
             //M_count += snap_loops[u]; 
             for (const auto& edge : adj[u]) {
                 //if (edge.time>=t_start && edge.time <= t_end) {
-                if (edge.time <= t_end) { //снимок накопительный: все ребра с time <= t_end, t_start не используется
+                if (edge.time <= t_end) { //СЃРЅРёРјРѕРє РЅР°РєРѕРїРёС‚РµР»СЊРЅС‹Р№: РІСЃРµ СЂРµР±СЂР° СЃ time <= t_end, t_start РЅРµ РёСЃРїРѕР»СЊР·СѓРµС‚СЃСЏ
                     snap_edges[edge.from].insert({ edge.to,edge.weight });
                 }
             }
@@ -103,21 +105,21 @@ public:
             }
         }
         
-        return  graph<std::vector<std::pair<int, double>>>(snap_adj, loops, N, M_count/2);
+        return  Graph(snap_adj, loops, N, M_count/2);
     }
 
     void printGraph() const {
         std::cout << "--- Main graph (adj) ---" << std::endl;
         for (int i = 0; i <= max_vertex_id; ++i) {
             if (!adj[i].empty()) {
-                std::cout << "Вершина " << i << ":\n";
+                std::cout << "Р’РµСЂС€РёРЅР° " << i << ":\n";
                 for (const auto& e : adj[i]) {
-                    std::cout << "  -> " << e.to << " (Вес: " << e.weight
-                        << ", Время: " << e.time << ")\n";
+                    std::cout << "  -> " << e.to << " (Р’РµСЃ: " << e.weight
+                        << ", Р’СЂРµРјСЏ: " << e.time << ")\n";
                 }
             }
         }
-        std::cout << "\n--- Только петли (loops) ---" << std::endl;
+        std::cout << "\n--- РўРѕР»СЊРєРѕ РїРµС‚Р»Рё (loops) ---" << std::endl;
         for (int i = 0; i <= max_vertex_id; ++i) {
             std::cout << loops[i] << " ";
         }
