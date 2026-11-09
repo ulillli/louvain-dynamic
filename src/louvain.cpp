@@ -195,7 +195,6 @@ bool Louvain::moveNodes() {
 	} while (moved && new_modularity - cur_modularity > min_modularity_gain); //порог точности EPS
 	return changed;
 }
-// Параллельная фаза перемещений. Отличия от moveNodes:
 // - вершины обрабатываются потоками одновременно, решения могут опираться на чуть устаревшие tot и partition;
 // - remove/insert не выполняются: выигрыш для Cold считается как будто v уже вынута (tot[Cold] - d[v]),
 //   общий tot меняется атомарно и только при реальном перемещении;
@@ -334,9 +333,15 @@ Louvain::Louvain(const Graph& G, double eps, bool use_parallel) : min_modularity
 	auto start = std::chrono::steady_clock::now();
 	result.initial_modularity = currentModularity();
 	do {
+		auto phase_start = std::chrono::steady_clock::now();
 		improved = parallel ? moveNodesParallel() : moveNodes();
+		result.move_seconds += std::chrono::duration<double>(
+			std::chrono::steady_clock::now() - phase_start).count();
 		if (improved) {
+			phase_start = std::chrono::steady_clock::now();
 			improved = aggregateGraph();
+			result.aggregation_seconds += std::chrono::duration<double>(
+				std::chrono::steady_clock::now() - phase_start).count();
 		}
 	} while (improved);
 

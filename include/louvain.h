@@ -10,6 +10,8 @@ struct LouvainResult {
 	int communities = 0;           // число сообществ в итоговом разбиении
 	std::vector<int> level_sizes;  // число вершин мета-графа после каждой агрегации
 	double seconds = 0;            // время работы алгоритма (без инициализации)
+	double move_seconds = 0;       // суммарное время moveNodesParallel() / moveNodes() по всем уровням
+	double aggregation_seconds = 0; // суммарное время aggregateGraph(), включая подготовку следующего уровня
 	int threads = 1;               // число потоков OpenMP в фазе перемещений (1 — последовательная версия)
 };
 

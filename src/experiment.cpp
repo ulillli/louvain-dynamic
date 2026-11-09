@@ -77,7 +77,7 @@ int runExperiment(const ExperimentConfig& config) {
 	out << "# graphs: " << joinInts(config.graphs) << "\n";
 	out << "# data_dir: " << config.data_dir << "\n";
 	out << "# parallel_min_vertices: " << Louvain::PARALLEL_MIN_VERTICES << "\n";
-	out << "graph,n,m,read_seconds,mode,threads,run,seconds,modularity,initial_modularity,communities,levels\n";
+	out << "graph,n,m,read_seconds,mode,threads,run,seconds,modularity,initial_modularity,communities,levels,move_seconds,aggregation_seconds\n";
 	out.flush();
 
 	std::cout << std::fixed << std::setprecision(3);
@@ -96,7 +96,8 @@ int runExperiment(const ExperimentConfig& config) {
 			auto write = [&](const char* mode, int threads, int run, const LouvainResult& r) {
 				out << name << ',' << G.getVertexCount() << ',' << G.getTotalWeight() << ',' << read_seconds << ',' << mode
 				    << ',' << threads << ',' << run << ',' << r.seconds << ',' << r.modularity << ',' << r.initial_modularity
-				    << ',' << r.communities << ',' << r.level_sizes.size() << '\n';
+				    << ',' << r.communities << ',' << r.level_sizes.size()
+				    << ',' << r.move_seconds << ',' << r.aggregation_seconds << '\n';
 				out.flush();
 				std::cout << "    " << mode << " threads=" << threads << " run=" << run << ": " << r.seconds << " s, Q = "
 				          << std::setprecision(6) << r.modularity << std::setprecision(3) << std::endl;
