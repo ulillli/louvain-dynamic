@@ -17,8 +17,6 @@ struct LouvainResult {
 
 class Louvain {
 public:
-	// parallel = true: фаза перемещений вершин выполняется параллельно (OpenMP),
-	// число потоков задаётся OMP_NUM_THREADS / omp_set_num_threads
 	explicit Louvain(const Graph& G, double eps = 1e-8, bool parallel = false);
 
 	// на уровнях с меньшим числом вершин фаза перемещений идёт последовательно:

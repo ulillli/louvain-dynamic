@@ -18,11 +18,10 @@ void atomicAdd(std::atomic<double>& a, double x) {
 	}
 }
 
-// черновик computeNeighComm, свой у каждого потока
 struct NeighBuf {
-	std::vector<double> weight; // weight[C] = dw(v, C) для текущей вершины потока (-1 = C не среди соседей)
-	std::vector<int> pos;       // сообщества, встреченные у соседей
-	int last = 0;               // сколько их
+	std::vector<double> weight; // weight[C] - суммарный вес связей текущей вершины с соседним сообществом C
+	std::vector<int> pos;       // номера встретившихся соседних сообществ
+	int last = 0;                // число встретившихся соседних сообществ
 };
 
 // сумма tot[c]^2 по всем сообществам
@@ -207,9 +206,9 @@ bool Louvain::moveNodesParallel() {
 	if (n < Louvain::PARALLEL_MIN_VERTICES) return moveNodes();
 	double m2 = 2.0 * g.getTotalWeight();
 
-	std::vector<std::atomic<int>> part(n);
-	std::vector<int> prev(n);
-	std::vector<std::atomic<double>> tot_a(current_community_count);
+	std::vector<std::atomic<int>> part(n); // текущее сообщество вершины(атомарная копия partition)
+	std::vector<int> prev(n); // разбиение перед очередным проходом
+	std::vector<std::atomic<double>> tot_a(current_community_count); // сумма степеней вершин сообщества(атомарная копия tot_a)
 	for (int c = 0; c < current_community_count; c++) {
 		tot_a[c].store(tot[c], std::memory_order_relaxed);
 	}
@@ -235,26 +234,27 @@ bool Louvain::moveNodesParallel() {
 		moves = 0;
 		cur_modularity = new_modularity;
 #pragma omp parallel for
-		for (int v = 0; v < n; v++) prev[v] = part[v].load(std::memory_order_relaxed);
-
-#pragma omp parallel for schedule(dynamic, 64) reduction(+: moves)
+		for (int v = 0; v < n; v++) prev[v] = part[v].load(std::memory_order_relaxed); // сохраняем разбиение до перемещения, необходимо, чтобы после прохода определить, какие вершины переместились и как это изменило модулярность
+		// при выборе перемещений используем изменяемый part, а не сохраненное в prev предыдущее состояние
+#pragma omp parallel for schedule(dynamic, 64) reduction(+: moves) // складываем число перемещений, подсчитанное потоками
 		for (int v = 0; v < n; v++) {
 			NeighBuf& b = bufs[omp_get_thread_num()];
-			for (int i = 0; i < b.last; i++) b.weight[b.pos[i]] = -1.0;
+			for (int i = 0; i < b.last; i++) b.weight[b.pos[i]] = -1.0; // очищаем вес к соседним сообществам для предыдущей вершины
 			b.last = 0;
+			// собираем связи вершин с соседними сообществами
 			for (const auto& e : g[v]) {
 				int u = e.first;
 				if (u == v) continue;
-				int c = part[u].load(std::memory_order_relaxed);
-				if (b.weight[c] < 0) {
+				int c = part[u].load(std::memory_order_relaxed); // читаем сообщество соседа(атомарное чтение, так как другой поток может перемещать u)
+				if (b.weight[c] < 0) { // если сообщество встретилось впервые, то необходимо запомнить его индекс в pos[]
 					b.weight[c] = 0.0;
 					b.pos[b.last++] = c;
 				}
 				b.weight[c] += e.second;
 			}
-			int v_community = part[v].load(std::memory_order_relaxed);
+			int v_community = part[v].load(std::memory_order_relaxed); // сама вершина обрабатывается только текущим потоком, но другой поток может читать part[v] как сообщество соседа
 			double dv = d[v];
-			double dw_old = b.weight[v_community] < 0 ? 0.0 : b.weight[v_community];
+			double dw_old = b.weight[v_community] < 0 ? 0.0 : b.weight[v_community]; // вес ребер в старое сообщество 
 			double best_gain = dw_old - (tot_a[v_community].load(std::memory_order_relaxed) - dv) * dv / m2;
 			int best_community = v_community;
 			for (int i = 0; i < b.last; i++) {
@@ -267,29 +267,30 @@ bool Louvain::moveNodesParallel() {
 				}
 			}
 			if (best_community == v_community) continue;
-			atomicAdd(tot_a[v_community], -dv);
-			atomicAdd(tot_a[best_community], dv);
-			part[v].store(best_community, std::memory_order_relaxed);
+			// атомарное сложение, тк несколько потоков могут одновременно менять вес одного сообщества
+			atomicAdd(tot_a[v_community], -dv); // вычитаем вес ребер вершины из старого сообщества
+			atomicAdd(tot_a[best_community], dv); // добавляем к новому
+			part[v].store(best_community, std::memory_order_relaxed); // перезаписываем сообщество вершины
 			moves++;
 		}
 		if (moves > 0) changed = true;
 
-		// точное изменение internal: меняются только рёбра, у которых переместился хотя бы один конец.
-		// Ребро с двумя перемещёнными концами встретится дважды, поэтому берётся с весом 1, остальные — с весом 2
-		double delta = 0.0;
+		// точное изменение internal: меняются только рёбра, у которых переместился хотя бы один конец
+		double delta = 0.0; // сумма изменения внутреннего веса по всем сообществам
+		// проверяем, как уже выполненный проход изменил внутренний вес сообществ
 #pragma omp parallel for schedule(dynamic, 1024) reduction(+: delta)
 		for (int v = 0; v < n; v++) {
 			int pv = part[v].load(std::memory_order_relaxed);
-			if (pv == prev[v]) continue;
-			for (const auto& e : g[v]) {
+			if (pv == prev[v]) continue; // если сообщество не изменилось, то изменение внутреннего статуса её рёбер возможно только из-за перемещения соседей
+			for (const auto& e : g[v]) { 
 				int u = e.first;
 				if (u == v) continue;
 				int pu = part[u].load(std::memory_order_relaxed);
-				bool before = prev[u] == prev[v];
-				bool after = pu == pv;
-				if (before == after) continue;
-				double w = (pu != prev[u] ? 1.0 : 2.0) * e.second;
-				delta += after ? w : -w;
+				bool before = prev[u] == prev[v]; // находились ли концы ребра в одном сообществе до прохода
+				bool after = pu == pv; // находятся ли они в одном сообществе после прохода
+				if (before == after) continue; // если статус не изменился, вклад ребра в internal тоже не изменился
+				double w = (pu != prev[u] ? 1.0 : 2.0) * e.second; // если переместилась только v, то изменение internal для внутреннего неориентированного ребра должно составить 2*w(v,u), если переместились обе врешины, то intertnal изменится и когда будем обрабатывать u
+				delta += after ? w : -w; // если after == true, то ребро стало внутренним, иначе внешним
 			}
 		}
 		internal += delta;
@@ -297,22 +298,22 @@ bool Louvain::moveNodesParallel() {
 	} while (moves > 0 && new_modularity - cur_modularity > min_modularity_gain);
 
 	// вернуть разбиение и пересчитать in[], tot[] (вклад вершин — параллельно, суммирование по сообществам — последовательно)
-	std::vector<double> contribution(n);
+	std::vector<double> contribution(n); // суммарный вес связей вершины v с вершинами её итогового сообщества, включая её петлю
 #pragma omp parallel for schedule(dynamic, 1024)
 	for (int v = 0; v < n; v++) {
-		int pv = part[v].load(std::memory_order_relaxed);
+		int pv = part[v].load(std::memory_order_relaxed); // сообщество вершины после всех проходов
 		current_partition[v] = pv;
-		double s = g.getWeightOfLoop(v);
+		double s = g.getWeightOfLoop(v); // внутренний вклад вершины в её новое сообщество, считая петлю
 		for (const auto& e : g[v]) {
-			if (e.first != v && part[e.first].load(std::memory_order_relaxed) == pv) s += e.second;
+			if (e.first != v && part[e.first].load(std::memory_order_relaxed) == pv) s += e.second; // проверяем принадлежит ли сосед тому же итоговому сообществу
 		}
 		contribution[v] = s;
 	}
 	for (int c = 0; c < current_community_count; c++) {
 		in[c] = 0.0;
-		tot[c] = tot_a[c].load(std::memory_order_relaxed);
+		tot[c] = tot_a[c].load(std::memory_order_relaxed); // перезаписываем tot[c]
 	}
-	for (int v = 0; v < n; v++) in[current_partition[v]] += contribution[v];
+	for (int v = 0; v < n; v++) in[current_partition[v]] += contribution[v]; // проходимся по всем вершинам и прибавляем их внутренний вклад в их новое сообщество
 	return changed;
 }
 

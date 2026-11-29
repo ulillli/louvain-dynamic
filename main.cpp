@@ -22,6 +22,8 @@ const char* USAGE =
 	"  louvain_app --parallel            parallel move phase (threads: OMP_NUM_THREADS)\n"
 	"  louvain_app --experiment [opts]   timing series, everything is written to a new CSV file\n"
 	"      --runs N         runs of each version per graph (default 3)\n"
+	"      --mode MODE      seq, par or both (default both)\n"
+	"      --partitions DIR save vertex/community CSV files after timing\n"
 	"      --threads LIST   thread counts for the parallel version, e.g. 1,2,4,8 or 1-8\n"
 	"                       (default: OMP_NUM_THREADS or all cores)\n"
 	"      --graphs LIST    graph numbers, e.g. 1-27 or 11,13,17 (default 1-27)\n"
@@ -81,6 +83,8 @@ int runExperimentFromArgs(const std::vector<std::string>& args, const std::strin
 		const std::string& value = args[i + 1];
 		try {
 			if (key == "--runs") config.runs = std::stoi(value);
+			else if (key == "--mode") config.mode = value;
+			else if (key == "--partitions") config.partitions_dir = value;
 			else if (key == "--threads") config.threads = parseIntList(value);
 			else if (key == "--graphs") config.graphs = parseIntList(value);
 			else if (key == "--data") config.data_dir = value;
@@ -94,6 +98,10 @@ int runExperimentFromArgs(const std::vector<std::string>& args, const std::strin
 			std::cerr << "bad value for " << key << ": " << value << "\n\n" << USAGE;
 			return 1;
 		}
+	}
+	if (config.mode != "seq" && config.mode != "par" && config.mode != "both") {
+		std::cerr << "--mode must be seq, par or both\n";
+		return 1;
 	}
 	if (config.runs < 1) {
 		std::cerr << "--runs must be at least 1\n";
