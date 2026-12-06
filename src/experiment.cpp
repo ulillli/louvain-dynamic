@@ -43,7 +43,7 @@ bool naturalLess(const fs::path& left, const fs::path& right) {
 }
 
 std::vector<fs::path> findGraphs(const std::string& name, const std::string& dataset) {
-    const fs::path directory = fs::path("data") / dataset;
+    const fs::path directory = fs::path("data") / "processed" / dataset;
     if (!fs::is_directory(directory))
         throw std::runtime_error("Cannot find " + directory.string() + ". Run from the project root.");
     std::vector<fs::path> graphs;

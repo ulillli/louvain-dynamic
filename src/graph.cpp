@@ -3,86 +3,73 @@
 #include <algorithm>
 #include <fstream>
 #include <iostream>
-#include <random>
+#include <limits>
+#include <sstream>
 #include <stdexcept>
 #include <string>
-#include <unordered_map>
-#include <unordered_set>
 
 Graph::Graph(std::vector<AdjList> v, std::vector <double> l, int n, double m) :N(n), M(m), adj(std::move(v)), loops(std::move(l)) {}
-Graph::Graph(const char* filename, int flag) { //если flag = 0, то в файле нет весов ребер, иначе  - есть
-	std::ifstream file(filename, std::ios::in);
-	if (!file.is_open()) throw std::runtime_error(std::string("Cannot open file: ") + filename);
-	file >> N >> M;
-	int x, y;
-	double w = 1.0;
-	adj = std::vector<AdjList>(N);
-	loops = std::vector<double>(N, 0.0);
-	std::vector<std::unordered_map<int, double>> adj_tmp = std::vector<std::unordered_map<int, double>>(N);
-	while (file >> x >> y && (flag == 0 || file >> w)) {
-		if (x >= N || y >= N) {
-			std::random_device rd;
-			std::mt19937 gen(rd());
-			std::uniform_int_distribution<> distrib(0, N - 1);
+Graph::Graph(const char* filename) : N(0), M(0) {
+    std::ifstream file(filename);
+    if (!file) throw std::runtime_error(std::string("Cannot open file: ") + filename);
+    size_t line_number = 1;
+    auto fail = [&](const std::string& message) {
+        throw std::runtime_error(std::string(filename) + ", line "
+                                 + std::to_string(line_number) + ": " + message);
+    };
 
-			x = distrib(gen);
-			y = distrib(gen);
-			while (x == y) { 
-				y = distrib(gen);
-			}
-		}
-		if (x != y) {
-			adj_tmp[x].insert({ y,w });
-			adj_tmp[y].insert({ x,w });
-		}
-	}
-	for (int i = 0; i < N; i++) { //добавляем петли сами с 0-ым весом
-		adj_tmp[i].insert({ i,0.0 });
-	}
-	double m = 0;
-	for (int v = 0; v < N; v++) {
-		for (auto it = adj_tmp[v].begin(); it != adj_tmp[v].end(); it++) {
-			adj[v].push_back({ (*it).first,(*it).second });
-			m += (*it).second;
-		}
-	}
-	//std::cout << m << std::endl;
-	M = m / 2.0;
-}
-Graph::Graph(char* filename, char type) {
-	std::ifstream finput;
-	finput.open(filename, std::fstream::in);
-	if (!finput.is_open()) throw std::runtime_error(std::string("Cannot open file: ") + filename);
-	int x, y;
-	finput >> x >> y;
-	double nb_links = 0ULL;
-	std::unordered_set<unsigned long long> added; //уже добавленные ребра {min, max}
+    std::string line;
+    if (!std::getline(file, line)) fail("missing N M header");
+    std::istringstream header(line);
+    long long vertices = 0, declared_edges = 0;
+    if (!(header >> vertices >> declared_edges)) fail("expected integer N M");
+    header >> std::ws;
+    if (!header.eof()) fail("expected only N M in the header");
+    if (vertices <= 0 || vertices > std::numeric_limits<int>::max())
+        fail("N must be positive and fit in int");
+    if (declared_edges <= 0) fail("M must be positive; Louvain requires a graph with edges");
+    N = static_cast<int>(vertices);
+    adj.resize(N);
+    loops.assign(N, 0.0);
 
-	while (!finput.eof()) {
-		unsigned int src, dest;
-		double weight = 1.0L;
+    long long read_edges = 0;
+    while (std::getline(file, line)) {
+        ++line_number;
+        if (line.find_first_not_of(" \t\r") == std::string::npos) continue;
+        std::istringstream row(line);
+        long long u = 0, v = 0;
+        if (!(row >> u >> v)) fail("expected two integer vertex IDs");
+        row >> std::ws;
+        if (!row.eof()) fail("expected only two vertex IDs (unweighted graph)");
+        if (u < 0 || v < 0 || u >= N || v >= N)
+            fail("vertex ID outside [0, " + std::to_string(N - 1) + "]");
+        if (u == v) fail("self-loops are not allowed in input; prepare the dataset first");
+        if (read_edges == declared_edges) fail("more edges than declared in the header");
+        adj[static_cast<int>(u)].emplace_back(static_cast<int>(v), 1.0);
+        adj[static_cast<int>(v)].emplace_back(static_cast<int>(u), 1.0);
+        ++read_edges;
+    }
+    if (file.bad()) fail("I/O error while reading the graph");
+    if (read_edges != declared_edges)
+        fail("edge count mismatch: header=" + std::to_string(declared_edges)
+             + ", read=" + std::to_string(read_edges));
 
-		finput >> src >> dest;
-		
-		if (finput) {
-			if (adj.size() <= std::max(src, dest) + 1) {
-				adj.resize(std::max(src, dest) + 1);
-			}
-
-			//adj[src].push_back(std::make_pair(dest, weight));
-			unsigned long long key = ((unsigned long long)std::min(src, dest) << 32) | std::max(src, dest);
-			if (src != dest && added.insert(key).second) {
-				adj[src].push_back(std::make_pair(dest, weight));
-				adj[dest].push_back(std::make_pair(src, weight));
-				nb_links += 1ULL;
-			}
-		}
-	}
-
-	finput.close();
-	N = adj.size();
-	M = nb_links;
-	loops = std::vector<double>(N, 0.0);
+    // Check duplicates without requiring sorted input or changing adjacency order
+    std::vector<int> neighbors;
+    double adjacency_weight = 0.0;
+    for (int v = 0; v < N; ++v) {
+        neighbors.clear();
+        neighbors.reserve(adj[v].size());
+        for (const auto& edge : adj[v]) {
+            neighbors.push_back(edge.first);
+            adjacency_weight += edge.second;
+        }
+        std::sort(neighbors.begin(), neighbors.end());
+        if (std::adjacent_find(neighbors.begin(), neighbors.end()) != neighbors.end())
+            throw std::runtime_error(std::string(filename) + ": duplicate edge at vertex "
+                                     + std::to_string(v) + "; prepare the dataset first");
+    }
+    M = adjacency_weight / 2.0;
 }
 
 void Graph::printAdjList() const {

@@ -8,7 +8,7 @@ namespace {
 const char* USAGE =
     "Usage: louvain_app [--mode seq|par] [--threads N] [--runs N] [--graph NAME|all] [--dataset small|performance]\n"
     "Defaults: --mode seq --threads 1 --runs 1 --graph all --dataset performance\n"
-    "Run from the project root. Input: data/<dataset>/*.txt. Output: results/*.csv.\n";
+    "Run from the project root. Input: data/processed/<dataset>/*.txt. Output: results/*.csv.\n";
 
 int positiveInteger(const std::string& value) {
     if (value.empty() || value.find_first_not_of("0123456789") != std::string::npos)
