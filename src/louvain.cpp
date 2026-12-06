@@ -175,6 +175,59 @@ bool Louvain::aggregateGraph() {
 	result.level_sizes.push_back(n);
 	return true;
 }
+bool Louvain::aggregateGraphParallel() {
+	int n = g.getVertexCount();
+	// сохраняем порядок нумерации последовательной версии
+	std::vector<int> renumber(current_community_count, -1);
+	int new_count = 0;
+	for (int v = 0; v < n; ++v) {
+		int c = current_partition[v];
+		if (renumber[c] == -1) renumber[c] = new_count++;
+	}
+	if (new_count == n) return false;
+
+#pragma omp parallel for
+	for (int v = 0; v < n; ++v) {
+		current_partition[v] = renumber[current_partition[v]];
+	}
+#pragma omp parallel for
+	for (int i = 0; i < original_vertex_count; ++i) {
+		result.partition[i] = current_partition[result.partition[i]];
+	}
+
+	// вершины каждого сообщества сохраняют исходный порядок обхода
+	std::vector<std::vector<int>> members(new_count);
+	for (int v = 0; v < n; ++v) members[current_partition[v]].push_back(v);
+	std::vector<AdjList> adj(new_count);
+	std::vector<double> loops(new_count, 0.0);
+	const double total_weight = g.getTotalWeight();
+
+	// одна итерация владеет целой строкой метаграфа: общих записей нет
+#pragma omp parallel for schedule(dynamic, 1)
+	for (int c = 0; c < new_count; ++c) {
+		std::unordered_map<int, double> edge_map;
+		double loop_weight = 0.0;
+		for (int v : members[c]) {
+			for (const auto& edge : g[v]) {
+				int neighbor_community = current_partition[edge.first];
+				edge_map[neighbor_community] += edge.second;
+				if (neighbor_community == c) loop_weight += edge.second;
+			}
+		}
+		loops[c] = loop_weight;
+		adj[c].reserve(edge_map.size());
+		for (const auto& [neighbor, weight] : edge_map) {
+			adj[c].emplace_back(neighbor, weight);
+		}
+	}
+
+	current_community_count = new_count;
+	// агрегация сохраняет суммарный вес исходного графа
+	g = Graph(std::move(adj), std::move(loops), new_count, total_weight);
+	setSinglePartition();
+	result.level_sizes.push_back(new_count);
+	return true;
+}
 bool Louvain::moveNodes() {
 	int n = g.getVertexCount();
 	bool moved = true;
@@ -340,7 +393,7 @@ Louvain::Louvain(const Graph& G, double eps, bool use_parallel) : min_modularity
 			std::chrono::steady_clock::now() - phase_start).count();
 		if (improved) {
 			phase_start = std::chrono::steady_clock::now();
-			improved = aggregateGraph();
+			improved = parallel ? aggregateGraphParallel() : aggregateGraph();
 			result.aggregation_seconds += std::chrono::duration<double>(
 				std::chrono::steady_clock::now() - phase_start).count();
 		}

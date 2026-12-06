@@ -45,10 +45,11 @@ private:
 	bool moveNodes();
 	bool moveNodesParallel();
 	bool aggregateGraph();
+	bool aggregateGraphParallel();
 	double currentModularity() const;
 
 	double min_modularity_gain;    // порог EPS: проход повторяется, пока Q растёт больше, чем на него
-	bool parallel;                 // выполнять ли фазу перемещений параллельно
+	bool parallel;                 // выполнять ли перемещения и агрегацию параллельно
 	int original_vertex_count = 0;
 	LouvainResult result;
 	std::vector<int> current_partition;
