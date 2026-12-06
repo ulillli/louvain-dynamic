@@ -117,6 +117,9 @@ int runExperiment(const ExperimentConfig& config) {
             const auto start = std::chrono::steady_clock::now();
             Graph graph(path.string().c_str());
             const double read = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            std::cout << "  Vertices: " << graph.getVertexCount()
+                      << ", edges: " << std::fixed << std::setprecision(0) << graph.getTotalWeight()
+                      << std::defaultfloat << std::endl;
             for (int run = 0; run < config.runs; ++run) {
                 Louvain algorithm(graph, 1e-8, config.parallel);
                 const auto& r = algorithm.getResult();
@@ -129,7 +132,8 @@ int runExperiment(const ExperimentConfig& config) {
                 if (!out) throw std::runtime_error("Cannot write results CSV");
                 std::cout << std::setprecision(6) << "  run=" << run + 1 << ": total=" << r.seconds
                           << " s, move=" << r.move_seconds << " s, aggregation=" << r.aggregation_seconds
-                          << " s, Q=" << r.modularity << ", communities=" << r.communities << std::endl;
+                          << " s, initial_Q=" << r.initial_modularity
+                          << ", Q=" << r.modularity << ", communities=" << r.communities << std::endl;
             }
         }
         catch (const std::exception& e) {

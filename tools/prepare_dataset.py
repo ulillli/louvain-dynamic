@@ -8,6 +8,7 @@ from contextlib import closing
 import csv
 import json
 from pathlib import Path
+import shutil
 import sqlite3
 import tempfile
 
@@ -90,9 +91,14 @@ def prepare(source, destination):
                 writer.writerows(labels.items())
             (temp / 'report.json').write_text(json.dumps(report, indent=2), encoding='utf-8')
         # Publish only after the entire input has been parsed successfully.
-        (temp / 'graph.txt').replace(destination)
-        (temp / 'vertices.csv').replace(mapping_path)
-        (temp / 'report.json').replace(report_path)
+        # Create new files in the destination directory so they inherit its
+        # permissions. Moving files from TemporaryDirectory preserves its
+        # restrictive Windows ACL and can prevent the user from reading them.
+        for staged, target in ((temp / 'graph.txt', destination),
+                               (temp / 'vertices.csv', mapping_path),
+                               (temp / 'report.json', report_path)):
+            with staged.open('rb') as source_stream, target.open('xb') as target_stream:
+                shutil.copyfileobj(source_stream, target_stream)
     return report
 
 
