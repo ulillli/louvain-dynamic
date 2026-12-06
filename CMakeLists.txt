@@ -29,8 +29,3 @@ target_include_directories(louvain_app PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/inclu
 # OpenMP: MSVC gets /openmp (OpenMP 2.0), GCC/Clang get -fopenmp
 find_package(OpenMP REQUIRED)
 target_link_libraries(louvain_app PRIVATE OpenMP::OpenMP_CXX)
-
-# Absolute path to the data folder, so the program works from any working directory
-target_compile_definitions(louvain_app PRIVATE DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
-
-

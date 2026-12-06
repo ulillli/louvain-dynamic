@@ -1,141 +1,145 @@
 #include "experiment.h"
 #include "louvain.h"
 
+#include <algorithm>
 #include <chrono>
 #include <ctime>
-#include <fstream>
 #include <filesystem>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
-#include <sstream>
 #include <stdexcept>
+#include <vector>
 
 #include <omp.h>
 
 namespace {
+namespace fs = std::filesystem;
 
-std::string nowText() {
-	std::time_t t = std::time(nullptr);
-	std::tm tm{};
+// Natural order: graph2 precedes graph10; also supports arbitrary dataset names.
+bool naturalLess(const fs::path& left, const fs::path& right) {
+    const auto a = left.filename().string(), b = right.filename().string();
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+        if (a[i] >= '0' && a[i] <= '9' && b[j] >= '0' && b[j] <= '9') {
+            size_t ae = i, be = j;
+            while (ae < a.size() && a[ae] >= '0' && a[ae] <= '9') ++ae;
+            while (be < b.size() && b[be] >= '0' && b[be] <= '9') ++be;
+            auto an = a.substr(i, ae - i), bn = b.substr(j, be - j);
+            auto az = an.find_first_not_of('0'), bz = bn.find_first_not_of('0');
+            an = az == std::string::npos ? "0" : an.substr(az);
+            bn = bz == std::string::npos ? "0" : bn.substr(bz);
+            if (an.size() != bn.size()) return an.size() < bn.size();
+            if (an != bn) return an < bn;
+            i = ae; j = be;
+        }
+        else {
+            if (a[i] != b[j]) return a[i] < b[j];
+            ++i; ++j;
+        }
+    }
+    if (i != a.size() || j != b.size()) return i == a.size();
+    return a < b;
+}
+
+std::vector<fs::path> findGraphs(const std::string& name, const std::string& dataset) {
+    const fs::path directory = fs::path("data") / dataset;
+    if (!fs::is_directory(directory))
+        throw std::runtime_error("Cannot find " + directory.string() + ". Run from the project root.");
+    std::vector<fs::path> graphs;
+    if (name == "all") {
+        for (const auto& entry : fs::directory_iterator(directory))
+            if (entry.is_regular_file() && entry.path().extension() == ".txt")
+                graphs.push_back(entry.path());
+        std::sort(graphs.begin(), graphs.end(), naturalLess);
+    }
+    else {
+        if (name.empty() || name == "." || name == ".." || name.find_first_of("/\\:") != std::string::npos)
+            throw std::invalid_argument("--graph must be a filename in the selected dataset or all");
+        fs::path file = directory / name;
+        if (file.extension() != ".txt") file += ".txt";
+        if (!fs::is_regular_file(file)) throw std::runtime_error("Graph not found: " + file.string());
+        graphs.push_back(file);
+    }
+    if (graphs.empty()) throw std::runtime_error("No *.txt graphs found in " + directory.string());
+    return graphs;
+}
+
+fs::path outputPath(bool parallel, int threads, const std::string& dataset) {
+    fs::create_directories("results");
+    std::time_t now = std::time(nullptr);
+    std::tm local{};
 #ifdef _WIN32
-	localtime_s(&tm, &t);
+    localtime_s(&local, &now);
 #else
-	localtime_r(&t, &tm);
+    localtime_r(&now, &local);
 #endif
-	char buf[32];
-	std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tm);
-	return buf;
+    char stamp[32];
+    std::strftime(stamp, sizeof(stamp), "%Y%m%d_%H%M%S", &local);
+    std::string base = parallel ? "par_t" + std::to_string(threads) : "seq";
+    base = dataset + "_" + base;
+    base += std::string("_") + stamp;
+    fs::path path = fs::path("results") / (base + ".csv");
+    for (int suffix = 1; fs::exists(path); ++suffix)
+        path = fs::path("results") / (base + "_" + std::to_string(suffix) + ".csv");
+    return path;
 }
 
-std::string joinInts(const std::vector<int>& values) {
-	std::string s;
-	for (size_t i = 0; i < values.size(); i++) s += (i ? "," : "") + std::to_string(values[i]);
-	return s;
+std::string csvName(const std::string& name) {
+    std::string escaped = "\"";
+    for (char c : name) {
+        if (c == '"') escaped += '"';
+        escaped += c;
+    }
+    return escaped + '"';
 }
-
-double secondsSince(std::chrono::steady_clock::time_point start) {
-	return std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
-}
-
 } // namespace
 
-std::vector<int> parseIntList(const std::string& text) {
-	std::vector<int> values;
-	std::stringstream ss(text);
-	std::string item;
-	while (std::getline(ss, item, ',')) {
-		if (item.empty()) continue;
-		size_t dash = item.find('-');
-		try {
-			if (dash == std::string::npos) {
-				values.push_back(std::stoi(item));
-			}
-			else {
-				int from = std::stoi(item.substr(0, dash));
-				int to = std::stoi(item.substr(dash + 1));
-				if (from > to) throw std::invalid_argument("");
-				for (int v = from; v <= to; v++) values.push_back(v);
-			}
-		}
-		catch (const std::exception&) {
-			throw std::invalid_argument("bad list item '" + item + "' in '" + text + "'");
-		}
-	}
-	if (values.empty()) throw std::invalid_argument("empty list '" + text + "'");
-	return values;
-}
-
 int runExperiment(const ExperimentConfig& config) {
-	if (!config.partitions_dir.empty()) std::filesystem::create_directories(config.partitions_dir);
-	int errors = 0;
-	std::ofstream out(config.output);
-	if (!out) throw std::runtime_error("Cannot create output file: " + config.output + " (does the folder exist?)");
-	out << std::setprecision(15);
-
-	out << "# louvain experiment\n";
-	out << "# date: " << nowText() << "\n";
-	out << "# command: " << config.command_line << "\n";
-	out << "# runs: " << config.runs << "\n";
-	out << "# mode: " << config.mode << "\n";
-	out << "# threads: " << joinInts(config.threads) << "\n";
-	out << "# graphs: " << joinInts(config.graphs) << "\n";
-	out << "# data_dir: " << config.data_dir << "\n";
-	out << "# parallel_min_vertices: " << Louvain::PARALLEL_MIN_VERTICES << "\n";
-	out << "graph,n,m,read_seconds,mode,threads,run,seconds,modularity,initial_modularity,communities,levels,move_seconds,aggregation_seconds\n";
-	out.flush();
-
-	std::cout << std::fixed << std::setprecision(3);
-	std::cout << "Writing results to " << config.output << std::endl;
-	for (size_t gi = 0; gi < config.graphs.size(); gi++) {
-		std::string name = "graph" + std::to_string(config.graphs[gi]);
-		std::string path = config.data_dir + "/" + name + ".txt";
-		std::cout << "[" << gi + 1 << "/" << config.graphs.size() << "] " << name << ": reading " << path << std::endl;
-		try {
-			auto t0 = std::chrono::steady_clock::now();
-			Graph G(path.c_str());
-			double read_seconds = secondsSince(t0);
-			std::cout << "    n = " << G.getVertexCount() << ", m = " << (long long)G.getTotalWeight() << ", read " << read_seconds << " s"
-			          << std::endl;
-
-			auto write = [&](const char* mode, int threads, int run, const LouvainResult& r) {
-				if (!config.partitions_dir.empty()) {
-					std::string filename = config.partitions_dir + "/" + name + "_" + mode
-						+ "_threads" + std::to_string(threads) + "_run" + std::to_string(run) + ".csv";
-					std::ofstream partition_file(filename);
-					if (!partition_file) throw std::runtime_error("Cannot create partition file: " + filename);
-					partition_file << "vertex,community\n";
-					for (size_t v = 0; v < r.partition.size(); ++v)
-						partition_file << v << ',' << r.partition[v] << '\n';
-					partition_file.close();
-					if (!partition_file) throw std::runtime_error("Cannot write partition file: " + filename);
-				}
-				out << name << ',' << G.getVertexCount() << ',' << G.getTotalWeight() << ',' << read_seconds << ',' << mode
-				    << ',' << threads << ',' << run << ',' << r.seconds << ',' << r.modularity << ',' << r.initial_modularity
-				    << ',' << r.communities << ',' << r.level_sizes.size()
-				    << ',' << r.move_seconds << ',' << r.aggregation_seconds << '\n';
-				out.flush();
-				std::cout << "    " << mode << " threads=" << threads << " run=" << run << ": " << r.seconds << " s, Q = "
-				          << std::setprecision(6) << r.modularity << std::setprecision(3) << std::endl;
-			};
-			if (config.mode != "par") for (int run = 1; run <= config.runs; run++) {
-				Louvain L(G, 1e-8, false);
-				write("seq", 1, run, L.getResult());
-			}
-			if (config.mode != "seq") for (int threads : config.threads) {
-				omp_set_num_threads(threads);
-				for (int run = 1; run <= config.runs; run++) {
-					Louvain L(G, 1e-8, true);
-					write("par", threads, run, L.getResult());
-				}
-			}
-		}
-		catch (const std::exception& e) {
-			++errors;
-			out << "# error " << name << ": " << e.what() << "\n";
-			out.flush();
-			std::cerr << "    error: " << e.what() << std::endl;
-		}
-	}
-	std::cout << "Done: " << config.output << std::endl;
-	return errors == 0 ? 0 : 1;
+    const auto graphs = findGraphs(config.graph, config.dataset);
+    const int threads = config.parallel ? config.threads : 1;
+    const char* mode = config.parallel ? "par" : "seq";
+    omp_set_dynamic(0);
+    omp_set_num_threads(threads);
+    const auto output = outputPath(config.parallel, threads, config.dataset);
+    std::ofstream out(output);
+    if (!out) throw std::runtime_error("Cannot create " + output.string());
+    out << std::setprecision(15);
+    out << "graph,n,m,read_seconds,mode,threads,run,seconds,modularity,initial_modularity,communities,levels,move_seconds,aggregation_seconds,dataset\n";
+    std::cout << "Dataset: " << config.dataset << ", mode: " << mode << ", threads: " << threads << ", runs: " << config.runs
+              << std::endl;
+    int errors = 0;
+    for (size_t index = 0; index < graphs.size(); ++index) {
+        const auto& path = graphs[index];
+        const std::string name = path.stem().string();
+        std::cout << '[' << index + 1 << '/' << graphs.size() << "] " << name << std::endl;
+        try {
+            const auto start = std::chrono::steady_clock::now();
+            Graph graph(path.string().c_str());
+            const double read = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+            for (int run = 0; run < config.runs; ++run) {
+                Louvain algorithm(graph, 1e-8, config.parallel);
+                const auto& r = algorithm.getResult();
+                out << csvName(name) << ',' << graph.getVertexCount() << ',' << graph.getTotalWeight()
+                    << ',' << read << ',' << mode << ',' << threads << ',' << run + 1
+                    << ',' << r.seconds << ',' << r.modularity << ',' << r.initial_modularity
+                    << ',' << r.communities << ',' << r.level_sizes.size()
+                    << ',' << r.move_seconds << ',' << r.aggregation_seconds << ',' << config.dataset << '\n';
+                out.flush();
+                if (!out) throw std::runtime_error("Cannot write results CSV");
+                std::cout << std::setprecision(6) << "  run=" << run + 1 << ": total=" << r.seconds
+                          << " s, move=" << r.move_seconds << " s, aggregation=" << r.aggregation_seconds
+                          << " s, Q=" << r.modularity << ", communities=" << r.communities << std::endl;
+            }
+        }
+        catch (const std::exception& e) {
+            ++errors;
+            std::cerr << "  Error: " << e.what() << std::endl;
+            out << "# error " << name << ": " << e.what() << '\n';
+        }
+    }
+    out.close();
+    if (!out) throw std::runtime_error("Cannot finish results CSV");
+    std::cout << "Finished. Errors: " << errors << ". Results: " << output.string() << std::endl;
+    return errors == 0 ? 0 : 1;
 }
